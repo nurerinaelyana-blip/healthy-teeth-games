@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Happy Teeth Tilt Game</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        :root {
+            --primary: #4cc9f0;
+            --good: #4caf50;
+            --bad: #f44336;
+            --white: #ffffff;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0faff;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+            color: #333;
+        }
+
+        /* Instructions & Setup */
+        #setup-screen, #game-screen, #result-screen {
+            text-align: center;
+            padding: 20px;
+            max-width: 600px;
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+        }
+
+        .hidden { display: none !important; }
+
+        button {
+            background-color: var(--primary);
+            color: white;
+            border: none;
+            padding: 15px 30px;
+            font-size: 1.2rem;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: transform 0.2s;
+        }
+
+        button:hover { transform: scale(1.05); }
+
+        /* Game Elements */
+        #video-container {
+            position: relative;
+            width: 320px;
+            height: 240px;
+            margin: 10px auto;
+            border: 5px solid var(--primary);
+            border-radius: 15px;
+            overflow: hidden;
+            background: #000;
+        }
+
+        video { transform: scaleX(-1); width: 100%; height: 100%; }
+
+        #question-box {
+            font-size: 2rem;
+            font-weight: bold;
+            margin: 20px 0;
+        }
+
+        .controls-hint {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 10px;
+            font-weight: bold;
+        }
+
+        .hint-left { color: var(--good); }
+        .hint-right { color: var(--bad); }
+
+        #feedback-overlay {
+            font-size: 1.5rem;
+            font-weight: bold;
+            margin: 10px 0;
+            min-height: 1.6em;
+        }
+
+        #explanation {
+            font-size: 1rem;
+            color: #555;
+            background: #eee;
+            padding: 10px;
+            border-radius: 10px;
+            margin-top: 10px;
+        }
+
+        .score-board {
+            font-size: 1.2rem;
+            margin-bottom: 10px;
+        }
+
+        /* Calibration visual */
+        #tilt-indicator {
+            width: 100%;
+            height: 10px;
+            background: #ddd;
+            border-radius: 5px;
+            position: relative;
+        }
+        #tilt-cursor {
+            width: 20px;
+            height: 20px;
+            background: var(--primary);
+            border-radius: 50%;
+            position: absolute;
+            top: -5px;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="setup-screen">
+        <h1>🦷 Happy Teeth Tilt</h1>
+        <p>Learn which foods are good for your teeth!</p>
+        <p><strong>Instructions:</strong><br>1. Allow camera access.<br>2. Tilt your head <b>LEFT</b> for "Good".<br>3. Tilt your head <b>RIGHT</b> for "Bad".</p>
+        <button onclick="startGame()">Start Game</button>
+    </div>
+
+    <div id="game-screen" class="hidden">
+        <div class="score-board">Question: <span id="q-num">1</span>/10 | Score: <span id="score">0</span></div>
+        
+        <div id="video-container">
+            <video id="input-video" playsinline></video>
+        </div>
+
+        <div id="tilt-indicator"><div id="tilt-cursor"></div></div>
+
+        <div id="question-box">Loading...</div>
+
+        <div class="controls-hint">
+            <span class="hint-left">⬅ GOOD</span>
+            <span class="hint-right">BAD ➡</span>
+        </div>
+
+        <div id="feedback-overlay"></div>
+        <div id="explanation" class="hidden"></div>
+    </div>
+
+    <div id="result-screen" class="hidden">
+        <h1>Great Job!</h1>
+        <h2 id="final-score"></h2>
+        <p id="dental-message">Remember to brush your teeth twice a day to keep them sparkling! ✨</p>
+        <button onclick="location.reload()">Play Again</button>
+    </div>
+
+    <script>
+        const foods = [
+            { name: "Apple 🍎", good: true, info: "Apples are crunchy and clean your teeth!" },
+            { name: "Soda 🥤", good: false, info: "Soda has sugar and acid that hurt your teeth." },
+            { name: "Cheese 🧀", good: true, info: "Cheese has calcium to make teeth strong!" },
+            { name: "Candy 🍭", good: false, info: "Sugar sticks to your teeth and causes cavities." },
+            { name: "Milk 🥛", good: true, info: "Milk makes your bones and teeth healthy!" },
+            { name: "Carrot 🥕", good: true, info: "Carrots are full of fiber and great for gums!" },
+            { name: "Donut 🍩", good: false, info: "Too much sugar is bad for your smile." },
+            { name: "Water 💧", good: true, info: "Water washes away food and sugar!" },
+            { name: "Chocolate 🍫", good: false, info: "Chocolate is a treat, but too much is bad for teeth." },
+            { name: "Broccoli 🥦", good: true, info: "Vegetables keep your whole body healthy!" }
+        ];
+
+        let currentQ = 0;
+        let score = 0;
+        let canAnswer = true;
+        let tiltState = "center"; // center, left, right
+
+        const videoElement = document.getElementById('input-video');
+        const cursor = document.getElementById('tilt-cursor');
+
+        // Sound Effects using Web Audio API
+        function playSound(type) {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+
+            if(type === 'correct') {
+                osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
+                osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.1); // A5
+            } else {
+                osc.frequency.setValueAtTime(200, ctx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(100, ctx.currentTime + 0.2);
+            }
+            
+            gain.gain.setValueAtTime(0.1, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.2);
+        }
+
+        function startGame() {
+            document.getElementById('setup-screen').classList.add('hidden');
+            document.getElementById('game-screen').classList.remove('hidden');
+            loadQuestion();
+            initFaceMesh();
+        }
+
+        function loadQuestion() {
+            if(currentQ >= 10) {
+                showResults();
+                return;
+            }
+            canAnswer = true;
+            document.getElementById('q-num').innerText = currentQ + 1;
+            document.getElementById('question-box').innerText = foods[currentQ].name;
+            document.getElementById('feedback-overlay').innerText = "Tilt your head!";
+            document.getElementById('explanation').classList.add('hidden');
+        }
+
+        function handleAnswer(answerIsGood) {
+            if(!canAnswer) return;
+            canAnswer = false;
+
+            const correct = (answerIsGood === foods[currentQ].good);
+            const feedback = document.getElementById('feedback-overlay');
+            const explanation = document.getElementById('explanation');
+
+            if(correct) {
+                score++;
+                playSound('correct');
+                feedback.innerText = "✅ Correct!";
+                feedback.style.color = "var(--good)";
+                document.getElementById('score').innerText = score;
+            } else {
+                playSound('wrong');
+                feedback.innerText = "❌ Try Again Next Time!";
+                feedback.style.color = "var(--bad)";
+            }
+
+            explanation.innerText = foods[currentQ].info;
+            explanation.classList.remove('hidden');
+
+            setTimeout(() => {
+                currentQ++;
+                loadQuestion();
+            }, 3500);
+        }
+
+        function showResults() {
+            document.getElementById('game-screen').classList.add('hidden');
+            document.getElementById('result-screen').classList.remove('hidden');
+            document.getElementById('final-score').innerText = `You got ${score} out of 10!`;
+        }
+
+        // MediaPipe Logic
+        function initFaceMesh() {
+            const faceMesh = new FaceMesh({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+            });
+
+            faceMesh.setOptions({
+                maxNumFaces: 1,
+                refineLandmarks: true,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            faceMesh.onResults(onResults);
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await faceMesh.send({image: videoElement});
+                },
+                width: 320,
+                height: 240
+            });
+            camera.start();
+        }
+
+        function onResults(results) {
+            if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) return;
+
+            const landmarks = results.multiFaceLandmarks[0];
+            // Landmark 10 is Top of Head, 152 is Chin
+            const top = landmarks[10];
+            const bottom = landmarks[152];
+
+            // Calculate tilt based on x-difference between top and bottom of head
+            const tilt = (top.x - bottom.x) * 500; // Multiplied for sensitivity
+            
+            // Visual indicator movement
+            let visualPos = 50 + (tilt * 2);
+            cursor.style.left = `${Math.max(0, Math.min(100, visualPos))}%`;
+
+            // Detection Logic (Thresholds)
+            if (tilt < -15) { // Tilted Left (Appears Right on mirrored cam, but logic-wise left)
+                if(tiltState !== "left") {
+                    tiltState = "left";
+                    handleAnswer(true);
+                }
+            } else if (tilt > 15) { // Tilted Right
+                if(tiltState !== "right") {
+                    tiltState = "right";
+                    handleAnswer(false);
+                }
+            } else {
+                tiltState = "center";
+            }
+        }
+    </script>
+</body>
+</html>
